@@ -1,0 +1,70 @@
+name: pid2b-phase1
+x-app: &app
+  pull_policy: never
+  image: pid2b-phase1-app:1
+  restart: unless-stopped
+
+services:
+  mqtt:
+    image: eclipse-mosquitto:2.0@sha256:6a332cc7a8dbe011cbc076180cbb76b37c6f0f55809682ea08e7980ef0112ad9
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        printf '%s\n' 'listener 1883' 'allow_anonymous true' 'persistence true' 'persistence_location /mosquitto/data/' > /tmp/local.conf
+        exec mosquitto -c /tmp/local.conf
+    volumes:
+      - broker:/mosquitto/data
+  kafka:
+    image: apache/kafka:3.8.0@sha256:c89f315cff967322c5d2021434b32271393cb193aa7ec1d43e97341924e57069
+    environment:
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx384m"
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - stream:/var/lib/kafka/data
+  mongodb:
+    image: mongo:7.0@sha256:8102f674c3d5b5c3b5a248397778b8d148a998c6409f390ff62628eb617f0847
+    volumes:
+      - raw:/data/db
+  mqtt-kafka-bridge:
+    <<: *app
+    command: python -m src.bridge
+    depends_on: [mqtt, kafka]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/subscribed"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+  kafka-mongo-writer:
+    <<: *app
+    command: python -m src.writer
+    depends_on: [kafka, mongodb]
+  simulator:
+    <<: *app
+    build: .
+    command: python -m src.simulator
+    depends_on:
+      mqtt-kafka-bridge:
+        condition: service_healthy
+    environment:
+      SIM_SEED: ${SIM_SEED:-42}
+      SIM_PROFILE: ${SIM_PROFILE:-demo}
+      CAVITATION_THRESHOLD_BAR: ${CAVITATION_THRESHOLD_BAR:-0.5}
+      DIRTY_MISSING_PCT: ${DIRTY_MISSING_PCT:-0}
+      DIRTY_OUT_OF_RANGE_PCT: ${DIRTY_OUT_OF_RANGE_PCT:-0}
+      DIRTY_FORMAT_PCT: ${DIRTY_FORMAT_PCT:-0}
+volumes:
+  broker:
+  stream:
+  raw:
