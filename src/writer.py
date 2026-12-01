@@ -1,4 +1,4 @@
-import json
+﻿import json
 import logging
 import time
 from datetime import datetime, timezone
@@ -12,16 +12,29 @@ from .transport import KAFKA, TOPIC
 
 def persist(collection, record):
     key = f"{record.topic()}:{record.partition()}:{record.offset()}"
-    document = dict(raw_payload=json.loads(record.value()), kafka_topic=record.topic(),
-                    kafka_partition=record.partition(), kafka_offset=record.offset(),
-                    ingested_at=datetime.now(timezone.utc))
+    raw_bytes = record.value()
+    try:
+        payload = json.loads(raw_bytes)
+    except (json.JSONDecodeError, TypeError):
+        payload = {"_corrupt_raw": raw_bytes.decode("utf-8", errors="replace")}
+    document = dict(
+        raw_payload=payload,
+        kafka_topic=record.topic(),
+        kafka_partition=record.partition(),
+        kafka_offset=record.offset(),
+        ingested_at=datetime.now(timezone.utc),
+    )
     collection.update_one({"_id": key}, {"$setOnInsert": document}, upsert=True)
 
 
 def main():
     client = MongoClient("mongodb://mongodb:27017", serverSelectionTimeoutMS=3000)
-    consumer = Consumer({"bootstrap.servers": KAFKA, "group.id": "pid2b-raw-v1",
-                         "auto.offset.reset": "earliest", "enable.auto.commit": False})
+    consumer = Consumer({
+        "bootstrap.servers": KAFKA,
+        "group.id": "pid2b-raw-v1",
+        "auto.offset.reset": "earliest",
+        "enable.auto.commit": False,
+    })
     consumer.subscribe([TOPIC])
     try:
         while True:
@@ -38,7 +51,6 @@ def main():
                 except ConnectionFailure as exc:
                     logging.warning("MongoDB unavailable: %s", exc)
                     time.sleep(1)
-            # On rebalance/commit failure exit and resume from last committed offset.
             consumer.commit(message=msg, asynchronous=False)
     finally:
         consumer.close()
