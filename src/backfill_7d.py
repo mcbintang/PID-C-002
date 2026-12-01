@@ -30,6 +30,9 @@ def main():
     run_id = f"backfill-7d-{uuid.uuid4().hex[:8]}"
     docs = []
     rng = random.Random(42)
+    # Hitung data kotor yang BENAR-BENAR disisipkan (untuk dibandingkan dengan yang tertangkap ETL)
+    injected = {"duplicate": 0, "missing": 0, "out_of_range": 0,
+                "inconsistent_format": 0, "stuck_rows": 0, "stuck_episodes": 0}
 
     for idx in range(total_steps):
         ts = start_dt + idx * step
@@ -60,18 +63,24 @@ def main():
             # Injeksi DQ-1: Stuck sensor pada PUMP-04 (Hari ke-6 selama 1 jam = 12 step nilai identik)
             if m_id == "PUMP-04" and day_offset == 5 and 50 <= step_in_day < 62:
                 flow = 114.77
+                injected["stuck_rows"] += 1
+                if step_in_day == 50:
+                    injected["stuck_episodes"] += 1
 
             # Injeksi DQ-2: Inconsistent format pada status (~2% data)
             if status == "RUN" and rng.random() < 0.02:
                 status = rng.choice(["run ", " Run", "RUNNING"])
+                injected["inconsistent_format"] += 1
 
             # Injeksi DQ-3: Out-of-range reading (~0.5% data)
             if rng.random() < 0.005:
                 flow = rng.choice([-15.0, 999.9])
+                injected["out_of_range"] += 1
 
             # Injeksi DQ-4: Missing value (~0.5% data)
             if rng.random() < 0.005:
                 curr = None
+                injected["missing"] += 1
 
             sensors = [
                 ("FL", "flow_meter", {"flow_m3h": flow}),
@@ -105,9 +114,16 @@ def main():
                     dup_doc = dict(doc)
                     dup_doc["_id"] = f"backfill-dup:{ev_id}:{rng.randint(1, 9999)}"
                     docs.append(dup_doc)
+                    injected["duplicate"] += 1
 
     if docs:
         coll.insert_many(docs, ordered=False)
+    # Simpan ground truth injeksi; dibaca oleh batch_etl untuk laporan "disisipkan vs tertangkap"
+    audit_coll = client[MONGO_DB]["injection_audit"]
+    audit_coll.delete_many({})
+    audit_coll.insert_one({"run_id": run_id, "created_at": datetime.now(timezone.utc),
+                           "total_docs": len(docs), **injected})
+    print(f"[BACKFILL] Data kotor disisipkan: {injected}")
     print(f"[BACKFILL] Berhasil menyisipkan {len(docs):,} dokumen telemetri historis 7 hari ke MongoDB ({MONGO_DB}.{MONGO_COLL}).")
 
 

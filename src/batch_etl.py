@@ -35,6 +35,8 @@ def main():
             "status": d.get("status"),
         })
 
+    injection = client[MONGO_DB]["injection_audit"].find_one({}, {"_id": 0}, sort=[("created_at", -1)]) or {}
+
     df = pd.DataFrame(records)
     total_raw = len(df)
     print(f"[ETL] Total raw records terbaca: {total_raw:,}")
@@ -75,6 +77,10 @@ def main():
         .sort_values(["machine_id", "slot_5m"])
     )
 
+    # 3b. Hitung missing value ASLI (sebelum out-of-range dijadikan NaN agar tidak terhitung dobel)
+    sensor_cols = ["flow_m3h", "current_a", "suction_bar", "discharge_bar"]
+    missing_fixed = int(sum(merged[c].isna().sum() for c in sensor_cols))
+
     # 4. Deteksi & perbaikan Out-of-Range
     out_of_range_fixed = 0
     bounds = {
@@ -88,18 +94,26 @@ def main():
         out_of_range_fixed += int(bad.sum())
         merged.loc[bad, col] = pd.NA
 
-    # 5. Deteksi Stuck Sensor (nilai flow_m3h identik >= 6 slot berturut-turut pada mesin yang sama)
-    stuck_flagged = 0
+    # 5. Deteksi Stuck Sensor: nilai flow_m3h identik >= STUCK_MIN_RUN slot berturut-turut pada mesin yang sama.
+    #    Slot berstatus gangguan/DOWN dikecualikan karena debit konstan saat gangguan adalah anomali nyata, bukan sensor rusak.
+    STUCK_MIN_RUN = 6
+    fault_status = {"FAULT_CAVITATION", "FAULT_DRY_RUN", "FAULT", "DOWN"}
+    stuck_flagged = 0       # jumlah baris (slot) yang ditandai stuck
+    stuck_episodes = 0      # jumlah episode stuck terdeteksi
+    merged["is_stuck"] = False
     for m_id, grp in merged.groupby("machine_id"):
-        same_prev = grp["flow_m3h"].notna() & (grp["flow_m3h"] == grp["flow_m3h"].shift(1))
-        streak = same_prev.groupby((~same_prev).cumsum()).cumsum()
-        stuck_mask = streak >= 5
+        flow = grp["flow_m3h"]
+        run_id_s = (flow != flow.shift()).cumsum()
+        run_len = flow.groupby(run_id_s).transform("size")
+        stuck_mask = flow.notna() & (run_len >= STUCK_MIN_RUN) & (~grp["status"].isin(fault_status))
         stuck_flagged += int(stuck_mask.sum())
+        stuck_episodes += int(run_id_s[stuck_mask].nunique())
+        merged.loc[grp.index[stuck_mask.values], "is_stuck"] = True
+    # Penanganan: nilai stuck dianggap tidak valid lalu diimputasi bersama missing value
+    merged.loc[merged["is_stuck"], "flow_m3h"] = float("nan")
 
     # 6. Imputasi Missing Values (forward/backward fill per mesin)
-    missing_fixed = 0
-    for col in ["flow_m3h", "current_a", "suction_bar", "discharge_bar"]:
-        missing_fixed += int(merged[col].isna().sum())
+    for col in sensor_cols:
         merged[col] = merged.groupby("machine_id")[col].ffill().bfill()
 
     # 7. Ekstrak Downtime Events dari urutan status FAULT_* / STOP
@@ -221,13 +235,25 @@ def main():
                     downtime_events,
                 )
 
-            # Insert ke dq_audit_log
+            # Pastikan kolom ground truth ada (database lama dibuat sebelum kolom ini ditambahkan)
+            cur.execute(
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'dq_audit_log'", (MYSQL_DB,))
+            existing = {row[0] for row in cur.fetchall()}
+            for col in ["duplicate_injected", "missing_injected", "out_of_range_injected",
+                        "inconsistent_format_injected", "stuck_sensor_injected", "stuck_episodes_detected"]:
+                if col not in existing:
+                    cur.execute(f"ALTER TABLE dq_audit_log ADD COLUMN {col} INT DEFAULT NULL")
+
+            # Insert ke dq_audit_log (tertangkap + disisipkan)
             cur.execute(
                 """
                 INSERT INTO dq_audit_log
                 (batch_run_time, total_raw_records, duplicate_dropped, missing_fixed,
-                 out_of_range_fixed, inconsistent_format_fixed, stuck_sensor_flagged)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                 out_of_range_fixed, inconsistent_format_fixed, stuck_sensor_flagged,
+                 duplicate_injected, missing_injected, out_of_range_injected,
+                 inconsistent_format_injected, stuck_sensor_injected, stuck_episodes_detected)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
@@ -237,14 +263,28 @@ def main():
                     out_of_range_fixed,
                     inconsistent_fixed,
                     stuck_flagged,
+                    injection.get("duplicate"),
+                    injection.get("missing"),
+                    injection.get("out_of_range"),
+                    injection.get("inconsistent_format"),
+                    injection.get("stuck_rows"),
+                    stuck_episodes,
                 ),
             )
     finally:
         conn.close()
 
     print(f"[ETL] Selesai! Hourly rows: {len(hourly_rows):,} | Downtime events: {len(downtime_events)}")
-    print(f"[DQ AUDIT] Raw={total_raw:,} | DupDropped={duplicate_dropped} | MissingFixed={missing_fixed} | OutOfRange={out_of_range_fixed} | Inconsistent={inconsistent_fixed} | Stuck={stuck_flagged}")
-
+    print(f"[DQ AUDIT] Raw={total_raw:,}")
+    def line(name, injected, caught):
+        inj = "n/a" if injected is None else injected
+        print(f"[DQ AUDIT] {name:<20} disisipkan={inj} | tertangkap={caught}")
+    line("duplikat", injection.get("duplicate"), duplicate_dropped)
+    line("missing", injection.get("missing"), missing_fixed)
+    line("out-of-range", injection.get("out_of_range"), out_of_range_fixed)
+    line("format inkonsisten", injection.get("inconsistent_format"), inconsistent_fixed)
+    line("stuck (baris)", injection.get("stuck_rows"), stuck_flagged)
+    print(f"[DQ AUDIT] stuck episode terdeteksi={stuck_episodes} (disisipkan={injection.get('stuck_episodes', 'n/a')})")
 
 if __name__ == "__main__":
     main()

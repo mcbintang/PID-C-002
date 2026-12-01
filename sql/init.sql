@@ -146,5 +146,11 @@ CREATE TABLE IF NOT EXISTS dq_audit_log (
     missing_fixed INT DEFAULT 0,
     out_of_range_fixed INT DEFAULT 0,
     inconsistent_format_fixed INT DEFAULT 0,
-    stuck_sensor_flagged INT DEFAULT 0
+    stuck_sensor_flagged INT DEFAULT 0,
+    duplicate_injected INT DEFAULT NULL,
+    missing_injected INT DEFAULT NULL,
+    out_of_range_injected INT DEFAULT NULL,
+    inconsistent_format_injected INT DEFAULT NULL,
+    stuck_sensor_injected INT DEFAULT NULL,
+    stuck_episodes_detected INT DEFAULT NULL
 );
