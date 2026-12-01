@@ -1,5 +1,6 @@
 ﻿paho-mqtt>=2.1.0
 kafka-python>=2.0.2
+confluent-kafka==2.6.1
 pymongo>=4.6.0
 pymysql>=1.1.0
 cryptography>=42.0.0
