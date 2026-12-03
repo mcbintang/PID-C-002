@@ -1,2 +1,15 @@
 .env
+.env.*
+!.env.example
 __pycache__/
+*.pyc
+.venv/
+venv/
+env/
+.scratch/
+mysql_data/
+mongo_data/
+logs/
+/audit-*.txt
+*.db
+.pytest_cache/

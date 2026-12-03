@@ -1,0 +1,6 @@
+FROM apache/spark:3.5.3-python3
+USER root
+RUN pip install --no-cache-dir pymysql cryptography \
+    && mkdir -p /tmp/.ivy2 \
+    && chown -R spark:spark /tmp/.ivy2
+USER spark

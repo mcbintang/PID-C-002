@@ -1,6 +1,8 @@
-﻿x-app: &app
-  build: .
-  image: pid2b-phase1-app:1
+x-app: &app
+  build:
+    context: .
+    dockerfile: src/Dockerfile
+  image: pid2b-app:2
   restart: unless-stopped
   environment:
     PYTHONUNBUFFERED: "1"
@@ -24,12 +26,15 @@ services:
     restart: unless-stopped
     ports:
       - "9092:9092"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
     environment:
       KAFKA_NODE_ID: "1"
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
@@ -63,16 +68,23 @@ services:
     ports:
       - "3306:3306"
     environment:
-      MYSQL_ROOT_PASSWORD: pid2b_root
-      MYSQL_DATABASE: pid2b_dw
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Salin .env.example menjadi .env terlebih dahulu}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-pid2b_dw}
+      MYSQL_USER: ${MYSQL_USER:-pid2b_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Salin .env.example menjadi .env terlebih dahulu}
     volumes:
       - mysql_data:/var/lib/mysql
-      - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./src/sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-upid2b_root"]
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=TCP --host=127.0.0.1
+          --user="$$MYSQL_USER" --database="$$MYSQL_DATABASE" --connect-timeout=2
+          --execute='SELECT 1' >/dev/null
       interval: 5s
       timeout: 5s
-      retries: 15
+      retries: 20
 
   mqtt-kafka-bridge:
     <<: *app
@@ -95,6 +107,11 @@ services:
         condition: service_healthy
       mongodb:
         condition: service_healthy
+    environment:
+      PYTHONUNBUFFERED: "1"
+      MONGO_URI: mongodb://mongodb:27017
+      MONGO_DB: ${MONGO_DB:-pid2b_raw}
+      MONGO_COLL: ${MONGO_COLL:-telemetry}
     command: ["python", "-m", "src.writer"]
 
   simulator:
@@ -106,14 +123,17 @@ services:
       PYTHONUNBUFFERED: "1"
       SIM_SEED: ${SIM_SEED:-42}
       SIM_PROFILE: ${SIM_PROFILE:-demo}
-      DIRTY_MISSING_PCT: ${DIRTY_MISSING_PCT:-0}
-      DIRTY_OUT_OF_RANGE_PCT: ${DIRTY_OUT_OF_RANGE_PCT:-0}
-      DIRTY_FORMAT_PCT: ${DIRTY_FORMAT_PCT:-0}
+      DIRTY_MISSING_PCT: ${DIRTY_MISSING_PCT:-2}
+      DIRTY_OUT_OF_RANGE_PCT: ${DIRTY_OUT_OF_RANGE_PCT:-1}
+      DIRTY_FORMAT_PCT: ${DIRTY_FORMAT_PCT:-2}
       CAVITATION_THRESHOLD_BAR: ${CAVITATION_THRESHOLD_BAR:-0.5}
     command: ["python", "-m", "src.simulator"]
 
   spark-streaming:
-    image: apache/spark:3.5.3-python3
+    build:
+      context: .
+      dockerfile: src/Dockerfile.spark
+    image: pid2b-spark:2
     restart: unless-stopped
     depends_on:
       kafka:
@@ -122,43 +142,116 @@ services:
         condition: service_healthy
     volumes:
       - ./src:/app/src:ro
+      - spark_ivy:/tmp/.ivy2
     environment:
       KAFKA_BOOTSTRAP: kafka:9092
       KAFKA_TOPIC: pump.telemetry.raw
       MYSQL_HOST: mysql
-      MYSQL_USER: root
-      MYSQL_PASSWORD: pid2b_root
-      MYSQL_DB: pid2b_dw
-      PYTHONPATH: /tmp/pydeps
+      MYSQL_USER: ${MYSQL_USER:-pid2b_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Salin .env.example menjadi .env terlebih dahulu}
+      MYSQL_DB: ${MYSQL_DATABASE:-pid2b_dw}
+      PYTHONPATH: /app
       CAVITATION_THRESHOLD_BAR: ${CAVITATION_THRESHOLD_BAR:-0.5}
     command: >
-      /bin/bash -c "pip install --no-cache-dir --target=/tmp/pydeps pymysql cryptography &&
       /opt/spark/bin/spark-submit
       --conf spark.jars.ivy=/tmp/.ivy2
       --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3
-      /app/src/spark_streaming.py"
-  
+      /app/src/spark_streaming.py
+
+  warehouse-init:
+    <<: *app
+    restart: "no"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+    environment:
+      PYTHONUNBUFFERED: "1"
+      MONGO_URI: mongodb://mongodb:27017
+      MONGO_DB: ${MONGO_DB:-pid2b_raw}
+      MONGO_COLL: ${MONGO_COLL:-telemetry}
+      MYSQL_HOST: mysql
+      MYSQL_USER: ${MYSQL_USER:-pid2b_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Salin .env.example menjadi .env terlebih dahulu}
+      MYSQL_DB: ${MYSQL_DATABASE:-pid2b_dw}
+      BACKFILL_SEED: ${BACKFILL_SEED:-42}
+      BACKFILL_MISSING_PCT: ${BACKFILL_MISSING_PCT:-0.5}
+      BACKFILL_OUT_OF_RANGE_PCT: ${BACKFILL_OUT_OF_RANGE_PCT:-0.5}
+      BACKFILL_FORMAT_PCT: ${BACKFILL_FORMAT_PCT:-2.0}
+      BACKFILL_DUPLICATE_PCT: ${BACKFILL_DUPLICATE_PCT:-0.3}
+      CAVITATION_THRESHOLD_BAR: ${CAVITATION_THRESHOLD_BAR:-0.5}
+    command: ["sh", "-c", "python -m src.backfill_7d && python -m src.batch_etl"]
+
   airflow:
-    image: apache/airflow:2.10.5
+    build:
+      context: .
+      dockerfile: src/Dockerfile.airflow
+    image: pid2b-airflow:2
     restart: unless-stopped
     depends_on:
       mongodb:
         condition: service_healthy
       mysql:
         condition: service_healthy
+      warehouse-init:
+        condition: service_completed_successfully
     ports:
       - "8080:8080"
     environment:
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
-      _PIP_ADDITIONAL_REQUIREMENTS: "pymongo pandas pymysql cryptography"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
+      AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:-admin}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Salin .env.example menjadi .env terlebih dahulu}
+      AIRFLOW_ADMIN_EMAIL: ${AIRFLOW_ADMIN_EMAIL:-admin@example.com}
       PYTHONPATH: /opt/pid2b
       MONGO_URI: mongodb://mongodb:27017
+      MONGO_DB: ${MONGO_DB:-pid2b_raw}
+      MONGO_COLL: ${MONGO_COLL:-telemetry}
       MYSQL_HOST: mysql
+      MYSQL_USER: ${MYSQL_USER:-pid2b_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Salin .env.example menjadi .env terlebih dahulu}
+      MYSQL_DB: ${MYSQL_DATABASE:-pid2b_dw}
+      BACKFILL_SEED: ${BACKFILL_SEED:-42}
+      BACKFILL_MISSING_PCT: ${BACKFILL_MISSING_PCT:-0.5}
+      BACKFILL_OUT_OF_RANGE_PCT: ${BACKFILL_OUT_OF_RANGE_PCT:-0.5}
+      BACKFILL_FORMAT_PCT: ${BACKFILL_FORMAT_PCT:-2.0}
+      BACKFILL_DUPLICATE_PCT: ${BACKFILL_DUPLICATE_PCT:-0.3}
+      CAVITATION_THRESHOLD_BAR: ${CAVITATION_THRESHOLD_BAR:-0.5}
     volumes:
-      - ./dags:/opt/airflow/dags
+      - ./src/dags:/opt/airflow/dags
       - ./src:/opt/pid2b/src:ro
-    command: standalone
+      - ./scripts:/opt/pid2b/scripts:ro
+    command: >
+      bash -c "airflow db migrate &&
+      (airflow users create --username \"$$AIRFLOW_ADMIN_USER\" --password \"$$AIRFLOW_ADMIN_PASSWORD\" --firstname Admin --lastname PID2B --role Admin --email \"$$AIRFLOW_ADMIN_EMAIL\" || true) &&
+      airflow scheduler &
+      exec airflow webserver --port 8080"
+
+  dashboard:
+    <<: *app
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "${FLASK_PORT:-5000}:5000"
+    environment:
+      PYTHONUNBUFFERED: "1"
+      MYSQL_HOST: mysql
+      MYSQL_USER: ${MYSQL_USER:-pid2b_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Salin .env.example menjadi .env terlebih dahulu}
+      MYSQL_DB: ${MYSQL_DATABASE:-pid2b_dw}
+      FLASK_PORT: "5000"
+    command: ["python", "-m", "src.dashboard"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
 
 volumes:
+  kafka_data:
   mongo_data:
   mysql_data:
+  spark_ivy:

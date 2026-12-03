@@ -10,9 +10,10 @@ from threading import Event
 from uuid import uuid4
 
 from confluent_kafka import Consumer, KafkaException, TopicPartition
+from confluent_kafka.admin import AdminClient
 from pymongo import MongoClient
 
-from src.transport import KAFKA, MQTT_ROOT, TOPIC, mqtt_client
+from src.transport import KAFKA, MQTT_ROOT, TOPIC, kafka_topic_id, mqtt_client
 
 
 def require(ok, detail):
@@ -62,7 +63,8 @@ def follow_kafka():
 
 
 def trace(reader, collection, expected):
-    """Match the MQTT bytes at distinct Kafka offsets, then match MongoDB by offset."""
+    """Match MQTT bytes against Kafka and the raw documents for the same topic generation."""
+    topic_id = kafka_topic_id(AdminClient({"bootstrap.servers": KAFKA}), TOPIC)
     needed = Counter(payload for _, payload in expected)
     records = {}
     deadline = time.monotonic() + 90
@@ -79,17 +81,25 @@ def trace(reader, collection, expected):
             if needed[payload] == 0:
                 del needed[payload]
     require(not needed, f"unmatched MQTT publications in Kafka: {sum(needed.values())}")
+    expected_keys = {}
+    for offset_key in records:
+        expected_keys[offset_key] = offset_key
+        expected_keys[f"{offset_key}:{topic_id}"] = offset_key
+
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
-        docs = list(collection.find({"_id": {"$in": list(records)}}))
+        docs = list(collection.find({"kafka_topic_id": topic_id, "_id": {"$in": list(expected_keys)}}))
         if len(docs) == len(records):
             break
         time.sleep(1)
     require(len(docs) == len(records), f"MongoDB {len(docs)}/{len(records)} matched offsets")
+    seen = set()
     for doc in docs:
-        require(doc["raw_payload"] == records[doc["_id"]], f"changed payload at {doc['_id']}")
-        require(doc["_id"] == f"{doc['kafka_topic']}:{doc['kafka_partition']}:{doc['kafka_offset']}",
-                "offset metadata mismatch")
+        offset_key = f"{doc['kafka_topic']}:{doc['kafka_partition']}:{doc['kafka_offset']}"
+        require(offset_key == expected_keys[doc["_id"]], "offset metadata mismatch")
+        require(doc["raw_payload"] == records[offset_key], f"changed payload at {doc['_id']}")
+        require(offset_key not in seen, f"duplicate raw document for {offset_key}")
+        seen.add(offset_key)
     print(f"PASS MQTT={len(expected)} Kafka={len(records)} MongoDB={len(docs)}")
 
 

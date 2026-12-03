@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PID-C-002 | Monitoring Stasiun Pompa Air (Topik 2B)</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div>
+        <h1>Stasiun Pompa Air: Pemantauan Real-Time dan Data Warehouse</h1>
+        <p class="subtitle">Topik 2B (Industrial Predictive Maintenance) | Pembaruan UTC: {{ data.generated_at_utc }}</p>
+      </div>
+      <div class="header-actions">
+        <form method="get" action="/" class="filter-form">
+          <label for="days-select">Periode</label>
+          <select id="days-select" name="days" onchange="this.form.submit()">
+            <option value="7" {% if data.days_filter == '7' %}selected{% endif %}>7 Hari WIB</option>
+            <option value="all" {% if data.days_filter == 'all' %}selected{% endif %}>Semua Data</option>
+          </select>
+        </form>
+        <button type="button" id="refresh-btn" class="btn" onclick="window.location.reload()">Muat Ulang</button>
+      </div>
+    </div>
+    <nav class="site-nav" aria-label="Navigasi utama">
+      <div class="container nav-links">
+        <a href="#ringkasan">Ringkasan</a>
+        <a href="#master-data">Master Data &amp; Ambang</a>
+        <a href="#streaming">Streaming &amp; Alert</a>
+        <a href="#historis">Historis WIB &amp; Peringkat</a>
+        <a href="#kualitas-data">Audit Kualitas Data</a>
+      </div>
+    </nav>
+  </header>
+
+  <main class="container">
+    {% if data.error %}
+    <section class="alert-banner alert-error" role="alert">
+      <h2>Gangguan Koneksi Data</h2>
+      <p>{{ data.error }}</p>
+    </section>
+    {% endif %}
+
+    <section id="ringkasan" class="section">
+      <h2>Ringkasan Operasional</h2>
+      <div class="kpi-grid">
+        <article class="kpi-card">
+          <span class="kpi-label">Rata-Rata Availability (WIB)</span>
+          <strong class="kpi-value">
+            {% if data.kpi.avg_avail is not none %}{{ data.kpi.avg_avail }}%{% else %}N/A{% endif %}
+          </strong>
+          <span class="kpi-note">Cakupan: {{ data.kpi.covered_days or 0 }} hari kalender WIB</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Total Debit Stasiun (1m Terbaru)</span>
+          <strong class="kpi-value">
+            {% if data.kpi.get('station_total_flow_m3h') is not none %}{{ data.kpi.station_total_flow_m3h }} m3/jam{% else %}N/A{% endif %}
+          </strong>
+          {% set available = data.kpi.get('station_flow_pumps_available', 0) %}
+          {% set expected = data.kpi.get('station_flow_pumps_expected', 0) %}
+          <span class="kpi-note">
+            {% if not expected %}Belum ada data pompa
+            {% elif not available %}Belum ada debit valid ({{ available }}/{{ expected }} pompa)
+            {% elif available < expected %}Parsial ({{ available }}/{{ expected }} pompa)
+            {% else %}Lengkap ({{ available }}/{{ expected }} pompa){% endif %}
+          </span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Total Unplanned Downtime</span>
+          <strong class="kpi-value">
+            {% if data.kpi.total_down_hrs is not none %}{{ data.kpi.total_down_hrs }} jam{% else %}N/A{% endif %}
+          </strong>
+          <span class="kpi-note">Hanya status berhenti tak terencana</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Total Alert Unik</span>
+          <strong class="kpi-value">{{ data.kpi.total_alerts or 0 }}</strong>
+          <span class="kpi-note">Inventaris: {{ data.machines|length }} pompa, {{ data.sensors_total }} perangkat</span>
+        </article>
+      </div>
+    </section>
+
+    <section id="master-data" class="section">
+      <h2>Master Data Pompa, Lokasi, dan Ambang Batas</h2>
+      {% if data.machines %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Mesin</th>
+              <th>Nama</th>
+              <th>Lokasi</th>
+              <th>Tipe Pompa</th>
+              <th>Debit Rated (m3/jam)</th>
+              <th>Jumlah Sensor</th>
+              <th>Jadwal Servis</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for m in data.machines %}
+            <tr>
+              <td><strong>{{ m.machine_id }}</strong></td>
+              <td>{{ m.machine_name }}</td>
+              <td>{{ m.location }}</td>
+              <td>{{ m.pump_type }}</td>
+              <td>{{ m.rated_flow_m3h }}</td>
+              <td>{{ m.sensor_count }}</td>
+              <td>{{ m.next_service_date }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="empty-state">Data referensi pompa belum tersedia di MySQL.</p>
+      {% endif %}
+
+      {% if data.thresholds %}
+      <h3>Ambang Deteksi Aktif (Master Data MySQL)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Aturan</th>
+              <th>Dry-Run Debit Max</th>
+              <th>Dry-Run Arus Max</th>
+              <th>Konfirmasi Dry-Run</th>
+              <th>Kavitasi Hisap Max</th>
+              <th>Kavitasi Std Debit Min</th>
+              <th>Kritis Arus / Suhu / Buang</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for t in data.thresholds %}
+            <tr>
+              <td>{{ t.rule_name }}</td>
+              <td>&lt; {{ t.dry_run_flow_max_m3h }} m3/jam</td>
+              <td>&lt; {{ t.dry_run_current_max_a }} A</td>
+              <td>{{ t.dry_run_consecutive_cycles }} siklus</td>
+              <td>&lt; {{ t.cavitation_suction_max_bar }} bar</td>
+              <td>&gt; {{ t.cavitation_flow_std_min }} m3/jam</td>
+              <td>&gt; {{ t.critical_current_max_a }} A / &gt; {{ t.critical_motor_temp_max_c }} C / &gt; {{ t.critical_discharge_max_bar }} bar</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </section>
+
+    <section id="streaming" class="section">
+      <h2>Streaming Real-Time (Jendela 1 dan 10 Menit) dan Alert</h2>
+      <div class="two-col">
+        <div>
+          <h3>Agregasi Jendela Streaming Terbaru</h3>
+          {% if data.stream_metrics %}
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Win</th>
+                  <th>Mulai (UTC)</th>
+                  <th>Mesin</th>
+                  <th>Avg/Max Arus (A)</th>
+                  <th>Avg Debit</th>
+                  <th>Min Hisap</th>
+                  <th>Total Stasiun</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for s in data.stream_metrics %}
+                <tr>
+                  <td>{{ s.window_type }}</td>
+                  <td>{{ s.window_start }}</td>
+                  <td><strong>{{ s.machine_id }}</strong></td>
+                  <td>{{ s.avg_current_a if s.avg_current_a is not none else 'N/A' }} / {{ s.max_current_a if s.max_current_a is not none else 'N/A' }}</td>
+                  <td>{{ s.avg_flow_m3h if s.avg_flow_m3h is not none else 'N/A' }}</td>
+                  <td>{{ s.min_suction_bar if s.min_suction_bar is not none else 'N/A' }}</td>
+                  <td>
+                    {{ s.station_total_flow_m3h if s.station_total_flow_m3h is not none else 'N/A' }}
+                    ({{ s.flow_pumps_available }}/{{ data.machines|length }} pompa)
+                  </td>
+                  <td>
+                    {% if s.is_dry_run %}<span class="badge badge-crit">DRY_RUN</span>{% endif %}
+                    {% if s.is_cavitation %}<span class="badge badge-warn">CAVITATION</span>{% endif %}
+                    {% if not s.is_dry_run and not s.is_cavitation %}<span class="badge badge-ok">NORMAL</span>{% endif %}
+                  </td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          {% else %}
+          <p class="empty-state">Belum ada metrik streaming dari Spark Structured Streaming. Tunggu beberapa detik hingga jendela pertama selesai.</p>
+          {% endif %}
+        </div>
+
+        <div>
+          <h3>Daftar Alert (Real-Time dan Historis)</h3>
+          {% if data.alerts %}
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Waktu Kejadian (UTC)</th>
+                  <th>Waktu Deteksi (UTC)</th>
+                  <th>Mesin</th>
+                  <th>Jenis</th>
+                  <th>Sumber</th>
+                  <th>Detail Pemicu</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for a in data.alerts %}
+                <tr>
+                  <td>{{ a.event_time }}</td>
+                  <td>{{ a.detected_at }}</td>
+                  <td><strong>{{ a.machine_id }}</strong></td>
+                  <td><span class="badge {% if a.severity == 'CRITICAL' %}badge-crit{% else %}badge-warn{% endif %}">{{ a.failure_code }}</span></td>
+                  <td>{{ a.source }}</td>
+                  <td>{{ a.detail }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          {% else %}
+          <p class="empty-state">Belum ada alert pada periode ini.</p>
+          {% endif %}
+        </div>
+      </div>
+    </section>
+
+    <section id="historis" class="section">
+      <h2>Historis WIB dan Peringkat Pompa</h2>
+
+      <h3>Peringkat Pompa menurut Unplanned Downtime dan Jumlah Alert</h3>
+      {% if data.rankings %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Mesin</th>
+              <th>Lokasi</th>
+              <th>Unplanned Downtime (Menit)</th>
+              <th>Jumlah Kejadian Down</th>
+              <th>Jumlah Alert Unik</th>
+              <th>Rata-Rata Availability WIB</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in data.rankings %}
+            <tr>
+              <td><strong>{{ r.machine_id }}</strong> ({{ r.machine_name }})</td>
+              <td>{{ r.location }}</td>
+              <td>{{ r.unplanned_down_minutes }}</td>
+              <td>{{ r.downtime_events }}</td>
+              <td>{{ r.alert_count }}</td>
+              <td>{% if r.avg_availability_pct is not none %}{{ r.avg_availability_pct }}%{% else %}N/A{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="empty-state">Belum ada data peringkat pompa di warehouse.</p>
+      {% endif %}
+
+      <h3>Tren Availability Harian WIB dan Rata-Rata Debit</h3>
+      {% if data.avail_chart and data.avail_chart.series %}
+      <div class="two-col chart-grid">
+        <figure class="chart-card">
+          <figcaption>Tren Availability Harian WIB per Pompa (%)</figcaption>
+          <svg viewBox="0 0 640 210" role="img" aria-label="Grafik tren availability harian WIB per pompa">
+            <title>Tren Availability Harian WIB per Pompa</title>
+            <line x1="44" y1="14" x2="44" y2="182" stroke="#94a3b8" stroke-width="1"/>
+            <line x1="44" y1="182" x2="624" y2="182" stroke="#94a3b8" stroke-width="1"/>
+            <line x1="44" y1="98" x2="624" y2="98" stroke="#e2e8f0" stroke-dasharray="4 4"/>
+            <text x="4" y="18" font-size="11" fill="#4b5b6b">{{ data.avail_chart.y_max }}%</text>
+            <text x="4" y="102" font-size="11" fill="#4b5b6b">{{ data.avail_chart.y_mid }}%</text>
+            <text x="4" y="184" font-size="11" fill="#4b5b6b">{{ data.avail_chart.y_min }}%</text>
+            {% for x in data.avail_chart.x_labels %}
+            <text x="{{ x.x }}" y="200" text-anchor="middle" font-size="10" fill="#4b5b6b">{{ x.label }}</text>
+            {% endfor %}
+            {% for s in data.avail_chart.series %}
+            <polyline fill="none" stroke="{{ s.color }}" stroke-width="2.2" points="{{ s.points }}"/>
+            {% endfor %}
+          </svg>
+          <div class="chart-legend">
+            {% for s in data.avail_chart.series %}
+            <span><i style="background: {{ s.color }}"></i>{{ s.machine_id }}</span>
+            {% endfor %}
+          </div>
+        </figure>
+
+        <figure class="chart-card">
+          <figcaption>Tren Rata-Rata Debit Harian per Pompa (m3/jam)</figcaption>
+          <svg viewBox="0 0 640 210" role="img" aria-label="Grafik tren rata-rata debit harian per pompa">
+            <title>Tren Rata-Rata Debit Harian per Pompa</title>
+            <line x1="44" y1="14" x2="44" y2="182" stroke="#94a3b8" stroke-width="1"/>
+            <line x1="44" y1="182" x2="624" y2="182" stroke="#94a3b8" stroke-width="1"/>
+            <line x1="44" y1="98" x2="624" y2="98" stroke="#e2e8f0" stroke-dasharray="4 4"/>
+            <text x="4" y="18" font-size="11" fill="#4b5b6b">{{ data.flow_chart.y_max }}</text>
+            <text x="4" y="102" font-size="11" fill="#4b5b6b">{{ data.flow_chart.y_mid }}</text>
+            <text x="4" y="184" font-size="11" fill="#4b5b6b">{{ data.flow_chart.y_min }}</text>
+            {% for x in data.flow_chart.x_labels %}
+            <text x="{{ x.x }}" y="200" text-anchor="middle" font-size="10" fill="#4b5b6b">{{ x.label }}</text>
+            {% endfor %}
+            {% for s in data.flow_chart.series %}
+            <polyline fill="none" stroke="{{ s.color }}" stroke-width="2.2" points="{{ s.points }}"/>
+            {% endfor %}
+          </svg>
+          <div class="chart-legend">
+            {% for s in data.flow_chart.series %}
+            <span><i style="background: {{ s.color }}"></i>{{ s.machine_id }}</span>
+            {% endfor %}
+          </div>
+        </figure>
+      </div>
+      {% else %}
+      <p class="empty-state">Belum ada data tren pada periode ini.</p>
+      {% endif %}
+
+      <h3>Tren Availability Harian WIB dan Rata-Rata Debit per Pompa</h3>
+      {% if data.daily %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Tanggal WIB</th>
+              <th>Mesin</th>
+              <th>Avg Debit (m3/jam)</th>
+              <th>Avg Arus (A)</th>
+              <th>Avg Hisap (bar)</th>
+              <th>RUN (dtk)</th>
+              <th>Unplanned DOWN (dtk)</th>
+              <th>Availability WIB</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for d in data.daily %}
+            <tr>
+              <td>{{ d.date_wib }}</td>
+              <td><strong>{{ d.machine_id }}</strong></td>
+              <td>{{ d.avg_flow_m3h if d.avg_flow_m3h is not none else 'N/A' }}</td>
+              <td>{{ d.avg_current_a if d.avg_current_a is not none else 'N/A' }}</td>
+              <td>{{ d.avg_suction_bar if d.avg_suction_bar is not none else 'N/A' }}</td>
+              <td>{{ d.run_seconds }}</td>
+              <td>{{ d.unplanned_down_seconds }}</td>
+              <td>
+                {% if d.availability_pct is not none %}
+                  <div class="bar-cell">
+                    <span>{{ d.availability_pct }}%</span>
+                    <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width: {{ d.availability_pct }}%"></div></div>
+                  </div>
+                {% else %}
+                  N/A
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="empty-state">Belum ada data harian di fact_machine_daily. Jalankan backfill dan Airflow DAG pid2b_etl.</p>
+      {% endif %}
+
+      <h3>Riwayat Kejadian Downtime</h3>
+      {% if data.downtime_events %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Mulai (UTC)</th>
+              <th>Selesai (UTC)</th>
+              <th>Tanggal WIB</th>
+              <th>Mesin</th>
+              <th>Jenis</th>
+              <th>Tipe Downtime</th>
+              <th>Durasi (Menit)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for dt in data.downtime_events %}
+            <tr>
+              <td>{{ dt.start_time }}</td>
+              <td>{{ dt.end_time }}</td>
+              <td>{{ dt.date_wib }}</td>
+              <td><strong>{{ dt.machine_id }}</strong></td>
+              <td>{{ dt.failure_code }}</td>
+              <td>{{ dt.downtime_type }}</td>
+              <td>{{ dt.duration_minutes }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="empty-state">Belum ada kejadian downtime tercatat di fact_downtime_event.</p>
+      {% endif %}
+    </section>
+
+    <section id="kualitas-data" class="section">
+      <h2>Audit Kualitas Data (Disisipkan vs Tertangkap)</h2>
+      {% if data.dq_audit %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Waktu Batch (UTC)</th>
+              <th>Sesi / Cakupan</th>
+              <th>Satuan</th>
+              <th>Total Raw</th>
+              <th>Duplikat (Sisip/Tangkap)</th>
+              <th>Missing (Sisip/Tangkap)</th>
+              <th>Out-of-Range (Sisip/Tangkap)</th>
+              <th>Format (Sisip/Tangkap)</th>
+              <th>Stuck (Sisip/Tangkap)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for q in data.dq_audit %}
+            <tr>
+              <td>{{ q.batch_run_time }}</td>
+              <td>{{ q.scope_run_id or 'all' }}</td>
+              <td>{{ q.counting_unit }}</td>
+              <td>{{ q.total_raw_records }}</td>
+              <td>{{ q.duplicate_injected if q.duplicate_injected is not none else 'n/a' }} / {{ q.duplicate_dropped }}</td>
+              <td>{{ q.missing_injected if q.missing_injected is not none else 'n/a' }} / {{ q.missing_fixed }}</td>
+              <td>{{ q.out_of_range_injected if q.out_of_range_injected is not none else 'n/a' }} / {{ q.out_of_range_fixed }}</td>
+              <td>{{ q.inconsistent_format_injected if q.inconsistent_format_injected is not none else 'n/a' }} / {{ q.inconsistent_format_fixed }}</td>
+              <td>{{ q.stuck_sensor_injected if q.stuck_sensor_injected is not none else 'n/a' }} / {{ q.stuck_sensor_flagged }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="empty-state">Belum ada log audit kualitas data di dq_audit_log.</p>
+      {% endif %}
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <p>Proyek Akhir Pengolahan dan Integrasi Data (PID-C-002) | Topik 2B: Stasiun Pompa Air</p>
+    </div>
+  </footer>
+</body>
+</html>
