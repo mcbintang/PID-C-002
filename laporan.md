@@ -5,12 +5,12 @@
 
 ### Identitas Kelompok & Pembagian Peran
 
-| No | NIM | Nama | Peran Utama | Komponen yang Dimiliki | Tautan Commit / PR |
+| No | NIM | Nama | Peran Utama | Komponen Pengerjaan |
 |---|---|---|---|---|---|
-| 1 | `[NIM_1]` | `[Nama Anggota 1]` | Ingestion & Streaming | Simulator, MQTT, Kafka, Spark Structured Streaming | `[ISI_TAUTAN_COMMIT]` |
-| 2 | `[NIM_2]` | `[Nama Anggota 2]` | Orchestration & Data Quality | Airflow DAG, ETL Pandas, Data Quality | `[ISI_TAUTAN_COMMIT]` |
-| 3 | `[NIM_3]` | `[Nama Anggota 3]` | Storage & Warehouse | MongoDB, MySQL Master Data & Star Schema | `[ISI_TAUTAN_COMMIT]` |
-| 4 | `[NIM_4]` | `[Nama Anggota 4]` | Dashboard & Integration | Dashboard Flask, Docker Compose, Verifikasi E2E | `[ISI_TAUTAN_COMMIT]` |
+| 1 | `255150307111051` | `YANUAR RISKY PRATAMA` | Ingestion & Streaming | Simulator, MQTT, Kafka, Spark Structured Streaming 
+| 2 | `245150307111023` | `LAZAWARDI HADYAN INDRA MUDIANTO` | Orchestration & Data Quality | Airflow DAG, ETL Pandas, Data Quality 
+| 3 | `245150301111025` | `MUHAMMAD CAHYO BINTANG` | Storage & Warehouse | MongoDB, MySQL Master Data & Star Schema 
+| 4 | `245150300111039` | `ADITYA RAHMAT ILLAHI` | Dashboard & Integration | Dashboard Flask, Docker Compose, Verifikasi E2E 
 
 ---
 
