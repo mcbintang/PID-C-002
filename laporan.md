@@ -604,6 +604,7 @@ Dalam pengerjaan proyek ini, kelompok menggunakan alat AI generatif sebagai pend
 
 - OpenAI ChatGPT.
 - OpenAI Codex.
+- Gemini Antigravity.
 
 ### Bagian yang Dibantu AI
 
