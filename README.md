@@ -17,7 +17,7 @@ Simulator mengirim pembacaan langsung setiap detik. Saat instalasi pertama, sist
 3. Jalankan dari folder tersebut. Docker Compose sudah memiliki nilai bawaan untuk semua layanan. Anda dapat melewati pembuatan `.env` maupun instalasi Python di komputer.
 
    ```sh
-   docker compose up
+   docker compose up --build -d
    ```
 
 4. Biarkan terminal terbuka. Dari terminal kedua di folder yang sama, jalankan `docker compose ps -a`. Broker, basis data, bridge, writer, simulator, Spark, Airflow dan dashboard harus berjalan. Layanan yang memiliki health check akan menunjukkan `healthy`. **`warehouse-init  Exited (0)` berarti berhasil**: pekerjaan sekali jalan ini selesai mengisi MongoDB dan memuat warehouse. Airflow menunggu pekerjaan itu selesai sebelum mulai. Pada startup pertama, Spark masih dapat mengunduh konektor setelah kontainernya berstatus `Up`.
