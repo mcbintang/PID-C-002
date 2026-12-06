@@ -13,3 +13,7 @@ logs/
 /audit-*.txt
 *.db
 .pytest_cache/
+
+# video demo (link ada di link.md)
+*.mp4
+frames/
