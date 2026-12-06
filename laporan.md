@@ -7,10 +7,9 @@
 
 | No | NIM | Nama | GitHub | Peran Utama | Komponen Pengerjaan |
 |:--:|:---:|------|--------|-------------|---------------------|
-| 1 | 255150307111051 | YANUAR RISKY PRATAMA | [@HiHug0](https://github.com/HiHug0) | Ingestion & Streaming | Simulator, MQTT, Kafka, Spark Structured Streaming, optimasi pengurangan beban memori, diagnosis dan debugging lintas komponen, desain UI dashboard, pelengkapan README.md, penyusunan laporan |
-| 2 | 245150307111023 | LAZAWARDI HADYAN INDRA MUDIANTO | [@Lajaw17](https://github.com/Lajaw17) | Orchestration & Data Quality | Airflow DAG, ETL Pandas, Data Quality |
+| 1 | 255150307111051 | YANUAR RISKY PRATAMA | [@HiHug0](https://github.com/HiHug0) | Ingestion & Streaming | Simulator, MQTT, Kafka, Spark Structured Streaming, optimasi pengurangan beban memori, diagnosis dan debugging lintas komponen, desain UI dashboard, pelengkapan README.md, penyusunan laporan,Dashboard Flask Dan Docker Compose|
+| 2 | 245150307111023 | LAZAWARDI HADYAN INDRA MUDIANTO | [@Lajaw17](https://github.com/Lajaw17) | Orchestration & Data Quality | Airflow DAG, ETL Pandas, Data Quality,Verifikasi E2E |
 | 3 | 245150301111025 | MUHAMMAD CAHYO BINTANG | [@mcbintang](https://github.com/mcbintang) | Storage & Warehouse | MongoDB, MySQL Master Data, Star Schema |
-| 4 | 245150300111039 | ADITYA RAHMAT ILLAHI | [@adityarahmatillahi](https://github.com/adityarahmatillahi) | Dashboard & Integration | Dashboard Flask, Docker Compose, Verifikasi E2E |
 
 Pembagian peran di atas mengikuti saran pada ketentuan proyek. Dalam pelaksanaannya, tahap integrasi akhir lebih banyak ditangani oleh Yanuar Risky Pratama: menyatukan seluruh layanan, menelusuri masalah yang melibatkan lebih dari satu komponen, mengoptimalkan pemakaian memori agar sistem dapat berjalan di laptop dengan sumber daya terbatas, serta menyusun README dan laporan. Karena itu, komponen pengerjaannya mencakup lebih dari satu peran. Kontribusi setiap anggota dapat ditelusuri melalui riwayat commit pada repositori GitHub kelompok.
 
