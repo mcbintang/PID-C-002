@@ -1,6 +1,6 @@
 # PID-C-002 · Stasiun Pompa Air
 
-**Proyek akhir mata kuliah Pengolahan dan Integrasi Data, Topik 2B (Industrial Predictive Maintenance).** Lima pompa distribusi air bersih menghasilkan telemetri dari 20 perangkat virtual. Sistem lokal ini menjawab tiga pertanyaan: apakah pompa yang sedang berjalan kehilangan aliran atau mengalami kavitasi, berapa debit stasiun saat ini, dan pompa mana yang paling lama berhenti tanpa rencana selama periode pengamatan?
+**Proyek akhir mata kuliah Pemrosesan Infrastruktur Data, Topik 2B (Industrial Predictive Maintenance).** Lima pompa distribusi air bersih menghasilkan telemetri dari 20 perangkat virtual. Sistem lokal ini menjawab tiga pertanyaan: apakah pompa yang sedang berjalan kehilangan aliran atau mengalami kavitasi, berapa debit stasiun saat ini, dan pompa mana yang paling lama berhenti tanpa rencana selama periode pengamatan?
 
 Simulator mengirim pembacaan langsung setiap detik. Saat instalasi pertama, sistem juga membuat riwayat sintetis tujuh hari agar downtime, availability harian WIB dan kualitas data dapat diperiksa pada sesi demo yang sama. Seluruh komponen berjalan di Docker.
 
