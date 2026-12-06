@@ -1,6 +1,7 @@
 """Perhitungan durasi operasi RUN, unplanned DOWN, planned DOWN, dan availability harian WIB (ADR-0001)."""
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+import heapq
 import statistics
 from typing import Optional
 
@@ -58,27 +59,30 @@ def _split_by_wib_day(start_utc: datetime, end_utc: datetime) -> list:
 
 def _resolve_machine_intervals(series_intervals: list) -> list:
     """Menghilangkan tumpang tindih lintas run_id dengan prioritas resolusi lebih tinggi (step lebih kecil)."""
-    ordered = sorted(series_intervals, key=lambda x: (x[3], x[0]))  # step_sec asc, start asc
-    accepted = []
-    for start, end, kind, step_sec, run_id in ordered:
-        fragments = [(start, end)]
-        for a_start, a_end, _, _, _ in accepted:
-            next_frags = []
-            for f_start, f_end in fragments:
-                if f_end <= a_start or f_start >= a_end:
-                    next_frags.append((f_start, f_end))
-                else:
-                    if f_start < a_start:
-                        next_frags.append((f_start, a_start))
-                    if f_end > a_end:
-                        next_frags.append((a_end, f_end))
-            fragments = next_frags
-            if not fragments:
-                break
-        for f_start, f_end in fragments:
-            if f_end > f_start:
-                accepted.append((f_start, f_end, kind, step_sec, run_id))
-    return sorted(accepted, key=lambda x: x[0])
+    starts = sorted(enumerate(series_intervals), key=lambda entry: entry[1][0])
+    boundaries = sorted({point for interval in series_intervals for point in interval[:2]})
+    active = []
+    resolved = []
+    i = 0
+    previous = None
+    for start, end in zip(boundaries, boundaries[1:]):
+        while i < len(starts) and starts[i][1][0] <= start:
+            index, interval = starts[i]
+            heapq.heappush(active, (interval[3], interval[0], index))
+            i += 1
+        while active and series_intervals[active[0][2]][1] <= start:
+            heapq.heappop(active)
+        if active:
+            index = active[0][2]
+            _, _, kind, step, run = series_intervals[index]
+            if previous == index:
+                resolved[-1] = (resolved[-1][0], end, kind, step, run)
+            else:
+                resolved.append((start, end, kind, step, run))
+            previous = index
+        else:
+            previous = None
+    return resolved
 
 
 def compute_daily_wib_and_downtime(cycles: list) -> tuple:

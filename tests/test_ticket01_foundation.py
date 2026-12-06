@@ -57,6 +57,10 @@ class Ticket01FoundationTests(unittest.TestCase):
         self.assertIn("./src/dags:", compose)
         self.assertIn("./src/sql/init.sql:", compose)
         self.assertIn("AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION", compose)
+        self.assertIn("spark_checkpoints:/opt/spark/work-dir", compose)
+        sim_block = re.search(r"  simulator:\n([\s\S]*?)\n  spark-streaming:", compose)
+        self.assertIsNotNone(sim_block)
+        self.assertIn("mongodb:\n        condition: service_healthy", sim_block.group(1))
 
     def test_sql_master_data_and_star_schema_relations(self):
         sql = (ROOT / "src" / "sql" / "init.sql").read_text(encoding="utf-8")

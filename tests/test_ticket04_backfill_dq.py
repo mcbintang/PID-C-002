@@ -143,6 +143,74 @@ class Ticket04BackfillAndPreAggregationDqTests(unittest.TestCase):
         self.assertEqual(report["inconsistent_format_fixed"], injected["inconsistent_format"])
         self.assertEqual(report["stuck_episodes_detected"], injected["stuck_episodes"])
 
+    def test_live_injection_reconciliation_ignores_in_flight_ticks_and_catches_mid_stream_drops(self):
+        from src.dq_cleaning import reconcile_live_injection_truth
+
+        # Journal has ticks 0..5 (tick 5 is in-flight, tick 4 partially arrived on PUMP-01..PUMP-02 only)
+        journal_docs = []
+        for tick in range(6):
+            journal_docs.append({
+                "run_id": "live-1",
+                "tick_id": tick,
+                "missing": 5,
+                "out_of_range": 5,
+                "inconsistent_format": 5,
+                "machines": {
+                    f"PUMP-0{i}": {"missing": 1, "out_of_range": 1, "inconsistent_format": 1}
+                    for i in range(1, 6)
+                },
+            })
+        # Observed telemetry ranges: PUMP-01..02 reached tick 4, PUMP-03..05 reached tick 3; tick 5 not yet in telemetry
+        observed_ranges = {
+            "PUMP-01": (0, 4),
+            "PUMP-02": (0, 4),
+            "PUMP-03": (0, 3),
+            "PUMP-04": (0, 3),
+            "PUMP-05": (0, 3),
+        }
+        truth = reconcile_live_injection_truth("live-1", journal_docs, observed_ranges)
+        # Expected: 2*5 + 3*4 = 22 readings per category (NOT 30 from including in-flight tick 5 & uningested tick 4 pumps)
+        self.assertEqual(truth["missing"], 22)
+        self.assertEqual(truth["out_of_range"], 22)
+        self.assertEqual(truth["inconsistent_format"], 22)
+
+        # Mid-stream drop (tick 2 missing in telemetry, still within [0, 4]) MUST still be counted in truth
+        self.assertEqual(
+            reconcile_live_injection_truth("live-1", journal_docs, {"PUMP-01": (0, 4)})["missing"],
+            5,
+        )
+
+    def test_live_injection_reconciliation_handles_partial_devices_on_last_tick_of_same_pump(self):
+        from src.dq_cleaning import reconcile_live_injection_truth
+
+        # Tick 0..1 on PUMP-01: FLOW has out_of_range, MOTOR has missing + inconsistent_format
+        journal_docs = [
+            {
+                "run_id": "live-2",
+                "tick_id": tick,
+                "missing": 1,
+                "out_of_range": 1,
+                "inconsistent_format": 1,
+                "machines": {
+                    "PUMP-01": {"missing": 1, "out_of_range": 1, "inconsistent_format": 1},
+                },
+                "devices": {
+                    "PUMP-01-FLOW": {"missing": 0, "out_of_range": 1, "inconsistent_format": 0},
+                    "PUMP-01-MOTOR": {"missing": 1, "out_of_range": 0, "inconsistent_format": 1},
+                },
+            }
+            for tick in (0, 1)
+        ]
+        # On tick 1, PUMP-01-FLOW arrived in MongoDB, but PUMP-01-MOTOR has NOT arrived yet (only tick 0)
+        device_ranges = {
+            "PUMP-01-FLOW": (0, 1),
+            "PUMP-01-MOTOR": (0, 0),
+        }
+        truth = reconcile_live_injection_truth("live-2", journal_docs, device_ranges)
+        self.assertEqual(truth["out_of_range"], 2)
+        self.assertEqual(truth["missing"], 1)
+        self.assertEqual(truth["inconsistent_format"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

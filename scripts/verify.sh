@@ -2,11 +2,6 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-if [ ! -f .env ]; then
-    cp .env.example .env
-    echo "[INFO] .env dibuat dari .env.example untuk verifikasi lokal."
-fi
-
 echo "=== 0. Validasi konfigurasi Docker Compose & startup stack ==="
 docker compose config --quiet
 docker compose up --build -d
@@ -47,6 +42,7 @@ docker compose exec -T simulator python -m scripts.verify_phase1 retransmit
 
 echo "=== 2. [PIPELINE PENUH] Uji Warehouse 7 Hari, Idempotensi ETL, Spark Streaming, Airflow Terjadwal, dan Flask ==="
 docker compose exec -T airflow python -c "from airflow.models import DagBag; d = DagBag(include_examples=False).get_dag('pid2b_etl'); assert d is not None and str(d.schedule_interval) == '@hourly', f'DAG tidak terjadwal: {d}'; print('PASS [AIRFLOW] pid2b_etl terjadwal @hourly')"
+docker compose exec -T airflow python -m scripts.verify_e2e scheduled
 docker compose exec -T airflow python -m scripts.verify_e2e warehouse
 docker compose exec -T airflow python -m scripts.verify_e2e idempotency
 docker compose exec -T dashboard python -m scripts.verify_e2e streaming

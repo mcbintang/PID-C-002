@@ -327,7 +327,24 @@ class AlertDetector:
         self._dry_state = {}
         self._cav_state = {}
         self._crit_state = {}
+        self._crit_grace = set()
         self._last_seen_tick = {}
+
+    def snapshot(self):
+        return {
+            "dry": list(self._dry_state.items()),
+            "cavitation": list(self._cav_state.items()),
+            "critical": [(run, machine, code, flag) for ((run, machine), code), flag in self._crit_state.items()],
+            "crit_grace": [(run, machine, code) for (run, machine), code in sorted(self._crit_grace)],
+            "ticks": list(self._last_seen_tick.items()),
+        }
+
+    def restore(self, state):
+        self._dry_state = {tuple(k): v for k, v in state["dry"]}
+        self._cav_state = {tuple(k): v for k, v in state["cavitation"]}
+        self._crit_state = {((run, machine), code): flag for run, machine, code, flag in state["critical"]}
+        self._crit_grace = {((run, machine), code) for run, machine, code in state.get("crit_grace", [])}
+        self._last_seen_tick = {tuple(k): v for k, v in state["ticks"]}
 
     def _make_alert(self, cycle: dict, event_time: datetime, detected_at: datetime,
                     failure_code: str, device_type: str, detail: str) -> dict:
@@ -421,15 +438,23 @@ class AlertDetector:
                 dry_state["last_tick"] = c["tick_id"]
 
             # 2. Kavitasi: tekanan hisap rendah + fluktuasi debit tinggi pada window siklus yang sama
-            cst = self._cav_state.setdefault(key, {"buf": [], "in_episode": False})
+            cst = self._cav_state.setdefault(key, {"buf": [], "in_episode": False, "last_tick": None})
             if c["suction_bar"] is not None and c["flow_m3h"] is not None:
+                last_tick = cst.get("last_tick")
+                if last_tick is None and cst["buf"]:
+                    last_tick = cst["buf"][-1][0]
                 if cst["buf"] and c["tick_id"] > cst["buf"][-1][0] + 1:
+                    allowed_gap = 2 if cst["in_episode"] else 1
                     cst["buf"] = []
-                    cst["in_episode"] = False
+                    if last_tick is None or c["tick_id"] > last_tick + allowed_gap:
+                        cst["in_episode"] = False
                 cst["buf"].append((c["tick_id"], dt, c["suction_bar"], c["flow_m3h"]))
                 if len(cst["buf"]) > self.cav_window_cycles:
                     cst["buf"] = cst["buf"][-self.cav_window_cycles:]
-                if len(cst["buf"]) == self.cav_window_cycles:
+                cst["last_tick"] = c["tick_id"]
+                if c["suction_bar"] >= self.rules.cavitation_suction_max_bar:
+                    cst["in_episode"] = False
+                elif len(cst["buf"]) == self.cav_window_cycles:
                     low_suction = all(item[2] < self.rules.cavitation_suction_max_bar for item in cst["buf"])
                     flow_std = statistics.pstdev(item[3] for item in cst["buf"])
                     if low_suction and flow_std > self.rules.cavitation_flow_std_min:
@@ -452,12 +477,16 @@ class AlertDetector:
                             )
                     else:
                         cst["in_episode"] = False
+            elif c["status"] != "RUN" or not cst["in_episode"]:
+                cst["buf"] = []
+                cst["in_episode"] = False
 
-            # 3. Ambang kritis perangkat (hanya dari pembacaan valid)
+            # 3. Ambang kritis perangkat (hanya dari pembacaan valid; 1 tick kotor/hilang tidak memicu duplikat)
             checks = (
                 (
                     "CRITICAL_CURRENT",
                     "motor",
+                    c["current_a"],
                     c["current_a"] is not None and c["current_a"] > self.rules.critical_current_max_a,
                     f"Arus motor={c['current_a']:.2f} A (>{self.rules.critical_current_max_a} A)"
                     if c["current_a"] is not None else "",
@@ -465,6 +494,7 @@ class AlertDetector:
                 (
                     "CRITICAL_TEMP",
                     "motor",
+                    c["motor_temp_c"],
                     c["motor_temp_c"] is not None and c["motor_temp_c"] > self.rules.critical_motor_temp_max_c,
                     f"Suhu motor={c['motor_temp_c']:.2f} C (>{self.rules.critical_motor_temp_max_c} C)"
                     if c["motor_temp_c"] is not None else "",
@@ -472,20 +502,29 @@ class AlertDetector:
                 (
                     "CRITICAL_PRESSURE",
                     "pressure_discharge",
+                    c["discharge_bar"],
                     c["discharge_bar"] is not None and c["discharge_bar"] > self.rules.critical_discharge_max_bar,
                     f"Tekanan buang={c['discharge_bar']:.2f} bar (>{self.rules.critical_discharge_max_bar} bar)"
                     if c["discharge_bar"] is not None else "",
                 ),
             )
-            for code, dev_type, active, msg in checks:
+            for code, dev_type, val, active, msg in checks:
                 ckey = (key, code)
-                if active:
+                if val is None:
+                    if self._crit_state.get(ckey) and ckey not in self._crit_grace:
+                        self._crit_grace.add(ckey)
+                    else:
+                        self._crit_state[ckey] = False
+                        self._crit_grace.discard(ckey)
+                elif active:
+                    self._crit_grace.discard(ckey)
                     if not self._crit_state.get(ckey):
                         self._crit_state[ckey] = True
                         alerts.append(self._make_alert(c, event_time=dt, detected_at=det_ts,
                                                        failure_code=code, device_type=dev_type, detail=msg))
                 else:
                     self._crit_state[ckey] = False
+                    self._crit_grace.discard(ckey)
 
         return alerts
 

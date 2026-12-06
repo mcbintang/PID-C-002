@@ -36,6 +36,8 @@ class Station:
         scenario = "normal"
         if self.profile == "demo" and 6 <= phase < 14:
             scenario = {2: "dry_run", 3: "cavitation", 4: "down"}.get(i, "normal")
+        elif self.profile == "demo" and 15 <= phase <= 17:
+            scenario = {2: "critical_current", 3: "critical_temperature", 4: "critical_pressure"}.get(i, "normal")
         target = 0.5 + 0.2 * math.sin(self.tick_id / 9 + i)
         load = 0.8 * self.loads[i-1] + 0.2 * target + self.physics.uniform(-0.015, 0.015)
         self.loads[i-1] = load
@@ -52,6 +54,12 @@ class Station:
         elif scenario == "down":
             flow, current, discharge = 0, 0, 0.2
             motor.update(status="DOWN", downtime_type="unplanned")
+        elif scenario == "critical_current":
+            current = 65 + load
+        elif scenario == "critical_temperature":
+            motor["motor_temp_c"] = round(85 + load, 2)
+        elif scenario == "critical_pressure":
+            discharge = 6.5 + load
         motor["current_a"] = round(current, 2)
         return scenario, ({"suction_bar": round(suction, 2)},
                           {"discharge_bar": round(discharge, 2)},

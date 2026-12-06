@@ -2,13 +2,16 @@
 import os
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from functools import lru_cache
+from pymongo import MongoClient
+from pymongo.errors import PyMongoError
 
 from flask import Flask, jsonify, render_template, request
 import pymysql
 from pymysql.cursors import DictCursor
 
-from .config import mysql_config
-from .streaming_rules import WIB
+from .config import mongo_config, mysql_config
+from .streaming_rules import WIB, parse_utc
 
 
 def _serialize(value):
@@ -110,6 +113,32 @@ def build_trend_chart(daily_rows: list, field: str, y_min: float = 0.0, y_max: f
     }
 
 
+@lru_cache(maxsize=1)
+def _telemetry_collection():
+    cfg = mongo_config()
+    client = MongoClient(cfg["uri"], serverSelectionTimeoutMS=1500, socketTimeoutMS=1500)
+    return client[cfg["db"]][cfg["collection"]]
+
+
+def telemetry_status():
+    try:
+        last = _telemetry_collection().find_one(
+            {"kafka_partition": {"$exists": True}}, {"raw_payload.timestamp": 1},
+            sort=[("ingested_at", -1)],
+        )
+    except PyMongoError:
+        return "Waktu telemetri tidak tersedia"
+    if not last:
+        return "Menunggu telemetri pertama"
+    stamp = last.get("raw_payload", {}).get("timestamp")
+    event = parse_utc(stamp)
+    if event is None:
+        return "Waktu telemetri tidak tersedia"
+    age = datetime.now(timezone.utc) - event
+    label = "Telemetri terhenti" if age > timedelta(seconds=30) else "Telemetri terakhir"
+    return f"{label} · {stamp}"
+
+
 def load_dashboard_data(days_filter: str = "7") -> dict:
     cfg = mysql_config()
     conn = pymysql.connect(
@@ -145,6 +174,11 @@ def load_dashboard_data(days_filter: str = "7") -> dict:
                 last_day = cur.fetchone()["last_day"] or datetime.now(WIB).date()
                 period_dates = (last_day - timedelta(days=6), last_day)
                 date_clause = "WHERE date_wib BETWEEN %s AND %s"
+            alert_clause = date_clause
+            alert_dates = period_dates
+            if period_dates:
+                alert_clause += " OR (source = 'stream' AND date_wib > %s)"
+                alert_dates += (last_day,)
             downtime_query, downtime_params = _downtime_query(period_dates)
 
             daily = _query_all(
@@ -176,7 +210,7 @@ def load_dashboard_data(days_filter: str = "7") -> dict:
             )
             kpi = kpi_daily[0] if kpi_daily else {}
 
-            alert_count_row = _query_all(cur, f"SELECT COUNT(*) AS cnt FROM fact_alert {date_clause}", period_dates)
+            alert_count_row = _query_all(cur, f"SELECT COUNT(*) AS cnt FROM fact_alert {alert_clause}", alert_dates)
             kpi["total_alerts"] = int(alert_count_row[0]["cnt"]) if alert_count_row else 0
 
             stream_metrics = _query_all(
@@ -215,11 +249,11 @@ def load_dashboard_data(days_filter: str = "7") -> dict:
                        a.failure_code, f.severity, a.source, a.detail
                 FROM fact_alert a
                 JOIN dim_failure_type f ON f.failure_code = a.failure_code
-                {date_clause}
+                {alert_clause}
                 ORDER BY a.event_time DESC, a.id DESC
                 LIMIT 40
                 """,
-                period_dates,
+                alert_dates,
             )
 
             rankings = _query_all(
@@ -243,7 +277,7 @@ def load_dashboard_data(days_filter: str = "7") -> dict:
                 LEFT JOIN (
                     SELECT machine_id, COUNT(*) AS alert_count
                     FROM fact_alert
-                    {date_clause}
+                    {alert_clause}
                     GROUP BY machine_id
                 ) al ON al.machine_id = m.machine_id
                 LEFT JOIN (
@@ -254,7 +288,7 @@ def load_dashboard_data(days_filter: str = "7") -> dict:
                 ) av ON av.machine_id = m.machine_id
                 ORDER BY unplanned_down_minutes DESC, alert_count DESC, m.machine_id ASC
                 """,
-                downtime_params + period_dates + period_dates,
+                downtime_params + alert_dates + period_dates,
             )
 
             downtime_events = _query_all(
@@ -274,19 +308,43 @@ def load_dashboard_data(days_filter: str = "7") -> dict:
             dq_audit = _query_all(
                 cur,
                 """
-                SELECT id, batch_run_time, scope_run_id, counting_unit, total_raw_records,
-                       duplicate_injected, duplicate_dropped,
-                       missing_injected, missing_fixed,
-                       out_of_range_injected, out_of_range_fixed,
-                       inconsistent_format_injected, inconsistent_format_fixed,
-                       stuck_sensor_injected, stuck_sensor_flagged, stuck_episodes_detected
-                FROM dq_audit_log
+                (
+                    SELECT id, batch_run_time, scope_run_id, counting_unit, total_raw_records,
+                           duplicate_injected, duplicate_dropped,
+                           missing_injected, missing_fixed,
+                           out_of_range_injected, out_of_range_fixed,
+                           inconsistent_format_injected, inconsistent_format_fixed,
+                           stuck_sensor_injected, stuck_sensor_flagged, stuck_episodes_detected
+                    FROM dq_audit_log
+                    WHERE scope_run_id LIKE %s
+                    ORDER BY id DESC
+                    LIMIT 1
+                )
+                UNION ALL
+                (
+                    SELECT id, batch_run_time, scope_run_id, counting_unit, total_raw_records,
+                           duplicate_injected, duplicate_dropped,
+                           missing_injected, missing_fixed,
+                           out_of_range_injected, out_of_range_fixed,
+                           inconsistent_format_injected, inconsistent_format_fixed,
+                           stuck_sensor_injected, stuck_sensor_flagged, stuck_episodes_detected
+                    FROM dq_audit_log
+                    WHERE id IN (
+                        SELECT MAX(id)
+                        FROM dq_audit_log
+                        WHERE scope_run_id IS NULL OR scope_run_id NOT LIKE %s
+                        GROUP BY COALESCE(scope_run_id, '')
+                    )
+                    ORDER BY id DESC
+                    LIMIT 19
+                )
                 ORDER BY id DESC
-                LIMIT 10
                 """,
+                ("backfill-7d%", "backfill-7d%"),
             )
 
             return {
+                "telemetry_status": telemetry_status(),
                 "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "days_filter": days_filter,
                 "machines": machines,

@@ -68,7 +68,6 @@ def clean_readings_and_audit(
     dengan cakupan sesi (`scope_run_id`) dan satuan penghitungan (`reading`) yang konsisten.
     """
     seen_all = set()
-    validated_all = []
 
     scoped_total = 0
     scoped_dup = 0
@@ -76,40 +75,42 @@ def clean_readings_and_audit(
     scoped_oor = 0
     scoped_format = 0
 
-    for doc in raw_docs:
-        payload = doc.get("raw_payload", doc) or {}
-        ev_id = payload.get("event_id")
-        machine_id = payload.get("machine_id")
-        ts = payload.get("timestamp")
-        run_id = payload.get("run_id")
-        in_scope = scope_run_id is None or run_id == scope_run_id
+    def readings():
+        nonlocal scoped_total, scoped_dup, scoped_missing, scoped_oor, scoped_format
+        for doc in raw_docs:
+            payload = doc.get("raw_payload", doc) or {}
+            ev_id = payload.get("event_id")
+            machine_id = payload.get("machine_id")
+            ts = payload.get("timestamp")
+            run_id = payload.get("run_id")
+            in_scope = scope_run_id is None or run_id == scope_run_id
 
-        if in_scope:
-            scoped_total += 1
-
-        if not ev_id or not machine_id or not ts:
-            continue
-
-        if ev_id in seen_all:
             if in_scope:
-                scoped_dup += 1
-            continue
-        seen_all.add(ev_id)
+                scoped_total += 1
 
-        cleaned, flags = validate_reading(payload, rules)
-        if cleaned["event_time"] is None:
-            continue
-        if in_scope:
-            for fl in flags:
-                if fl == "missing":
-                    scoped_missing += 1
-                elif fl == "out_of_range":
-                    scoped_oor += 1
-                elif fl == "inconsistent_format":
-                    scoped_format += 1
-        validated_all.append(cleaned)
+            if not ev_id or not machine_id or not ts:
+                continue
 
-    cycles = correlate_cycles(validated_all)
+            if ev_id in seen_all:
+                if in_scope:
+                    scoped_dup += 1
+                continue
+            seen_all.add(ev_id)
+
+            cleaned, flags = validate_reading(payload, rules)
+            if cleaned["event_time"] is None:
+                continue
+            if in_scope:
+                for fl in flags:
+                    if fl == "missing":
+                        scoped_missing += 1
+                    elif fl == "out_of_range":
+                        scoped_oor += 1
+                    elif fl == "inconsistent_format":
+                        scoped_format += 1
+            yield cleaned
+
+    cycles = correlate_cycles(readings())
     total_stuck, total_eps, stuck_by_run, eps_by_run = _detect_stuck_flow(cycles, rules)
 
     if scope_run_id is None:
@@ -139,3 +140,56 @@ def clean_readings_and_audit(
         "stuck_episodes_injected": truth.get("stuck_episodes"),
     }
     return cycles, dq_report
+
+
+def reconcile_live_injection_truth(run_id: str, journal_docs, observed_ranges: dict) -> dict:
+    """Menyelaraskan ground truth injeksi live ke rentang tick yang benar-benar sudah tiba per perangkat."""
+    categories = ("missing", "out_of_range", "inconsistent_format")
+    totals = {cat: 0 for cat in categories}
+    if not observed_ranges:
+        return {"run_id": run_id, **totals}
+
+    overall_min = min(lo for lo, _ in observed_ranges.values())
+    overall_max = max(hi for _, hi in observed_ranges.values())
+    has_device_keys = any(k.count("-") >= 2 for k in observed_ranges)
+
+    for doc in journal_docs:
+        tick = doc.get("tick_id")
+        if tick is None:
+            raw_id = str(doc.get("_id", ""))
+            if ":" in raw_id:
+                try:
+                    tick = int(raw_id.rsplit(":", 1)[1])
+                except ValueError:
+                    tick = None
+        if tick is None:
+            continue
+        if tick < overall_min or tick > overall_max:
+            continue
+        devices = doc.get("devices")
+        machines = doc.get("machines")
+        if has_device_keys and isinstance(devices, dict):
+            for device_id, (lo, hi) in observed_ranges.items():
+                if lo <= tick <= hi:
+                    per_device = devices.get(device_id) or {}
+                    for cat in categories:
+                        totals[cat] += int(per_device.get(cat, 0))
+        elif isinstance(machines, dict):
+            machine_ranges = {}
+            if has_device_keys:
+                for device_id, (lo, hi) in observed_ranges.items():
+                    m_id = device_id.rsplit("-", 1)[0]
+                    prev = machine_ranges.get(m_id)
+                    machine_ranges[m_id] = (lo, hi) if prev is None else (min(prev[0], lo), max(prev[1], hi))
+            else:
+                machine_ranges = observed_ranges
+            for machine_id, (lo, hi) in machine_ranges.items():
+                if lo <= tick <= hi:
+                    per_machine = machines.get(machine_id) or {}
+                    for cat in categories:
+                        totals[cat] += int(per_machine.get(cat, 0))
+        else:
+            for cat in categories:
+                totals[cat] += int(doc.get(cat, 0))
+
+    return {"run_id": run_id, **totals}

@@ -143,8 +143,9 @@ def verify_flask_dashboard(base_url: str = "http://dashboard:5000"):
         with conn.cursor() as cur:
             last_day = max(row["date_wib"] for row in api_data["daily"])
             cur.execute(
-                "SELECT COUNT(*) FROM fact_alert WHERE date_wib BETWEEN DATE_SUB(%s, INTERVAL 6 DAY) AND %s",
-                (last_day, last_day),
+                "SELECT COUNT(*) FROM fact_alert WHERE date_wib BETWEEN DATE_SUB(%s, INTERVAL 6 DAY) AND %s "
+                "OR (source='stream' AND date_wib > %s)",
+                (last_day, last_day, last_day),
             )
             db_alerts = cur.fetchone()[0]
     finally:
@@ -182,8 +183,47 @@ def verify_etl_idempotency():
     print(f"PASS [IDEMPOTENSI] Fakta historis tetap konsisten setelah ETL diulang: {after}")
 
 
+def verify_scheduled_run():
+    from airflow.models import DagRun
+    from airflow.utils import timezone
+    from airflow.utils.session import create_session
+    from airflow.utils.types import DagRunType
+
+    interval_end = timezone.utcnow().replace(minute=0, second=0, microsecond=0)
+    logical_date = interval_end - timedelta(hours=1)
+    deadline = time.monotonic() + int(os.getenv("VERIFY_DAG_TIMEOUT", "240"))
+    required = {"check_sources", "batch_etl", "verify_warehouse"}
+    while True:
+        states = {}
+        with create_session() as session:
+            run = (
+                session.query(DagRun)
+                .filter(
+                    DagRun.dag_id == "pid2b_etl",
+                    DagRun.run_type == DagRunType.SCHEDULED,
+                    DagRun.execution_date >= logical_date,
+                )
+                .order_by(DagRun.execution_date.desc())
+                .first()
+            )
+            if run:
+                states = {task.task_id: task.state for task in run.get_task_instances(session=session)}
+                if run.state == "success":
+                    require(required <= states.keys() and all(v == "success" for v in states.values()),
+                            f"{run.run_id}: {states}")
+                    print(f"PASS [AIRFLOW] {run.run_id}: {states}")
+                    return
+                require(run.state != "failed", f"{run.run_id}: {states}")
+        require(time.monotonic() < deadline, f"Timeout waiting for scheduled pid2b_etl {logical_date}: {states}")
+        time.sleep(3)
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "all"
+    if mode == "scheduled":
+        verify_scheduled_run()
+        return
+    require(mode in {"all", "warehouse", "idempotency", "streaming", "flask"}, f"Unknown mode: {mode}")
     if mode in ("all", "warehouse"):
         verify_master_and_warehouse()
     if mode in ("all", "idempotency"):

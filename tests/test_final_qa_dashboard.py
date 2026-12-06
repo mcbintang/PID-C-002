@@ -99,7 +99,7 @@ class FinalQaDashboardTests(unittest.TestCase):
         self.conn.commit()
 
         for days, dates, alerts, ranked, durations in (
-            ("7", ["2026-11-27", "2026-12-03"], 2, [("PUMP-02", 2.0, 1, 0, 90.0), ("PUMP-01", 0.5, 1, 2, 80.0)],
+            ("7", ["2026-11-27", "2026-12-03"], 3, [("PUMP-02", 2.0, 1, 0, 90.0), ("PUMP-01", 0.5, 1, 3, 80.0)],
              [30, 120]),
             ("all", ["2026-11-26", "2026-11-27", "2026-12-03"], 4,
              [("PUMP-01", 11.0, 2, 4, 70.0), ("PUMP-02", 7.0, 2, 0, 90.0)], [60, 120, 300, 600]),
@@ -114,6 +114,37 @@ class FinalQaDashboardTests(unittest.TestCase):
                 print(f"period {days} expected={expected} actual={actual}")
                 self.assertEqual(actual, expected)
                 self.assertEqual(data["flow_chart"]["dates"], dates)
+
+    def test_backfill_dq_audit_never_evicted_by_more_than_20_live_sessions(self):
+        prefix = "qa-live-evict-"
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            with self.conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO dq_audit_log (batch_run_time, scope_run_id, counting_unit, total_raw_records) "
+                    "VALUES (%s, %s, 'reading', 40460)",
+                    (now, "backfill-7d-qa-keep"),
+                )
+                for i in range(25):
+                    cur.execute(
+                        "INSERT INTO dq_audit_log (batch_run_time, scope_run_id, counting_unit, total_raw_records) "
+                        "VALUES (%s, %s, 'reading', 20)",
+                        (now, f"{prefix}{i:02d}"),
+                    )
+            self.conn.commit()
+            audits = self.overview("7")["dq_audit"]
+            self.assertTrue(
+                any((a.get("scope_run_id") or "").startswith("backfill-7d") for a in audits),
+                f"backfill-7d audit evicted: {[a.get('scope_run_id') for a in audits]}",
+            )
+            self.assertLessEqual(len(audits), 20)
+        finally:
+            with self.conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM dq_audit_log WHERE scope_run_id = 'backfill-7d-qa-keep' OR scope_run_id LIKE %s",
+                    (prefix + "%",),
+                )
+            self.conn.commit()
 
 
 if __name__ == "__main__":

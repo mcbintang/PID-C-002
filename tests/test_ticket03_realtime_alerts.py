@@ -71,6 +71,17 @@ class Ticket03RealtimeAlertDetectionTests(unittest.TestCase):
         self.assertEqual(cav_alerts[0]["machine_id"], "PUMP-03")
         self.assertGreaterEqual(cav_alerts[0]["detected_at"], cav_alerts[0]["event_time"])
 
+        critical = [(a["machine_id"], a["failure_code"], a["event_time"]) for a in alerts
+                    if a["failure_code"].startswith("CRITICAL_")]
+        onset = self.base + timedelta(seconds=15)
+        self.assertCountEqual(critical, [
+            ("PUMP-02", "CRITICAL_CURRENT", onset),
+            ("PUMP-03", "CRITICAL_TEMP", onset),
+            ("PUMP-04", "CRITICAL_PRESSURE", onset),
+        ])
+        for message in raw:
+            if 15 <= message["tick_id"] <= 17:
+                self.assertEqual(validate_reading(message, self.rules)[1], [])
         self.assertEqual(healthy_alerts, [])
 
     def test_two_isolated_dry_run_ticks_or_missing_flow_do_not_trigger_alert(self):
@@ -173,6 +184,54 @@ class Ticket03RealtimeAlertDetectionTests(unittest.TestCase):
             correlate_cycles([validate_reading(m, self.rules)[0] for m in mid_dirty])
         )
         self.assertEqual(len([a for a in alerts if a["failure_code"] == "DRY_RUN"]), 1)
+
+    def test_mid_episode_dirty_tick_never_double_counts_cavitation_or_critical_alerts(self):
+        # 12-tick cavitation episode with dirty out-of-range flow at tick 5, then recovery ticks 12..15, then 2nd episode 16..20
+        cav_raw = []
+        for tick in range(21):
+            in_cav = tick < 12 or tick >= 16
+            if tick == 5:
+                flow = 99999.0  # out-of-range -> nulled during validation
+            elif in_cav:
+                flow = 235.0 if tick % 2 == 0 else 105.0
+            else:
+                flow = 170.0
+            suction = 0.2 if in_cav else 1.4
+            cav_raw.append({"run_id": "rcav", "event_id": f"rcav:ps:{tick}", "tick_id": tick, "machine_id": "PUMP-03",
+                            "device_id": "PUMP-03-PS", "device_type": "pressure_suction", "timestamp": _iso(self.base, tick),
+                            "data": {"suction_bar": suction}})
+            cav_raw.append({"run_id": "rcav", "event_id": f"rcav:fl:{tick}", "tick_id": tick, "machine_id": "PUMP-03",
+                            "device_id": "PUMP-03-FLOW", "device_type": "flowmeter", "timestamp": _iso(self.base, tick),
+                            "data": {"flow_m3h": flow}})
+            cav_raw.append({"run_id": "rcav", "event_id": f"rcav:mo:{tick}", "tick_id": tick, "machine_id": "PUMP-03",
+                            "device_id": "PUMP-03-MOTOR", "device_type": "motor", "timestamp": _iso(self.base, tick),
+                            "data": {"current_a": 40.0, "motor_temp_c": 50.0, "status": "RUN"}})
+        cav_alerts = [
+            a for a in AlertDetector(self.rules, source="stream").process_cycles(
+                correlate_cycles([validate_reading(m, self.rules)[0] for m in cav_raw])
+            )
+            if a["failure_code"] == "CAVITATION"
+        ]
+        self.assertEqual(len(cav_alerts), 2, f"Expected 1 alert per distinct cavitation episode, got {cav_alerts}")
+        self.assertEqual(cav_alerts[0]["event_time"], self.base)
+        self.assertEqual(cav_alerts[1]["event_time"], self.base + timedelta(seconds=16))
+
+        # 6-tick critical current episode with missing current at tick 2, recovery at tick 6, 2nd episode at tick 7
+        crit_raw = []
+        for tick in range(8):
+            curr = None if tick == 2 else (40.0 if tick == 6 else 75.0)
+            crit_raw.append({"run_id": "rcrit", "event_id": f"rcrit:mo:{tick}", "tick_id": tick, "machine_id": "PUMP-01",
+                             "device_id": "PUMP-01-MOTOR", "device_type": "motor", "timestamp": _iso(self.base, tick),
+                             "data": {"current_a": curr, "motor_temp_c": 50.0, "status": "RUN"}})
+        crit_alerts = [
+            a for a in AlertDetector(self.rules, source="stream").process_cycles(
+                correlate_cycles([validate_reading(m, self.rules)[0] for m in crit_raw])
+            )
+            if a["failure_code"] == "CRITICAL_CURRENT"
+        ]
+        self.assertEqual(len(crit_alerts), 2, f"Expected 1 alert per distinct critical episode, got {crit_alerts}")
+        self.assertEqual(crit_alerts[0]["event_time"], self.base)
+        self.assertEqual(crit_alerts[1]["event_time"], self.base + timedelta(seconds=7))
 
 
 if __name__ == "__main__":

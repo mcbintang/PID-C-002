@@ -2,6 +2,9 @@
 from collections import defaultdict
 from datetime import datetime, timezone
 from time import sleep
+from pathlib import Path
+import json
+import os
 
 import pymysql
 from pymysql.constants import ER
@@ -56,18 +59,25 @@ def _ensure_dim_time(cur, dt_utc: datetime) -> int:
     return row[0]
 
 
+TRANSIENT_MYSQL_ERRORS = {ER.LOCK_DEADLOCK, ER.LOCK_WAIT_TIMEOUT, 2003, 2006, 2013}
+
+
+def _retry_mysql(action):
+    for attempt in range(1, 5):
+        try:
+            return action()
+        except pymysql.err.OperationalError as exc:
+            code = exc.args[0] if exc.args else None
+            if code not in TRANSIENT_MYSQL_ERRORS or attempt == 4:
+                raise
+            sleep(0.2 * attempt)
+
+
 def write_window_to_mysql(batch_df, batch_id, window_label: str):
     if batch_df.rdd.isEmpty():
         return
     rows = batch_df.collect()
-    for attempt in range(1, 4):
-        try:
-            _write_window_rows(rows, window_label)
-            return
-        except pymysql.err.OperationalError as exc:
-            if exc.args[0] != ER.LOCK_DEADLOCK or attempt == 3:
-                raise
-            sleep(0.1 * attempt)
+    _retry_mysql(lambda: _write_window_rows(rows, window_label))
 
 
 def _write_window_rows(rows, window_label: str):
@@ -153,15 +163,47 @@ def _write_window_rows(rows, window_label: str):
 class CycleAlertBatchSink:
     """Mengkonsumsi aliran pembacaan yang sudah tervalidasi per (run_id, machine_id, tick_id)."""
 
-    def __init__(self, rules):
-        self.rules = rules
+    def __init__(self, rules, checkpoint_dir):
         self.detector = AlertDetector(rules, source="stream")
         self._pending = defaultdict(list)
+        self.state_file = checkpoint_dir / "_episode_state.json"
+        self.last_batch = -1
+        if self.state_file.exists():
+            with self.state_file.open() as stream:
+                state = json.load(stream, object_hook=self._decode_time)
+            self.last_batch = state["batch"]
+            self.detector.restore(state["detector"])
+            self._pending.update((tuple(k), v) for k, v in state["pending"])
+
+    @staticmethod
+    def _decode_time(value):
+        if set(value) == {"utc_datetime"}:
+            return datetime.fromisoformat(value["utc_datetime"])
+        return value
+
+    @staticmethod
+    def _encode_time(value):
+        if isinstance(value, datetime):
+            return {"utc_datetime": value.isoformat()}
+        raise TypeError(type(value).__name__)
 
     def __call__(self, batch_df, batch_id):
-        if batch_df.rdd.isEmpty():
-            return
         rows = batch_df.collect()
+        if batch_id <= self.last_batch or not rows:
+            return
+        self.process(rows)
+        # Spark may retry after MySQL commits. Upserts are idempotent and the snapshot is replaced atomically.
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.state_file.with_suffix(".tmp")
+        with temporary.open("w") as stream:
+            json.dump({"batch": batch_id, "detector": self.detector.snapshot(),
+                       "pending": list(self._pending.items())}, stream, default=self._encode_time)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, self.state_file)
+        self.last_batch = batch_id
+
+    def process(self, rows):
         for r in rows:
             dt = parse_utc(r["timestamp"])
             if not r["run_id"] or not r["machine_id"] or r["tick_id"] is None or dt is None:
@@ -214,6 +256,9 @@ class CycleAlertBatchSink:
         if not alerts:
             return
 
+        _retry_mysql(lambda: self._write_alerts(alerts))
+
+    def _write_alerts(self, alerts):
         conn = _connect_mysql()
         try:
             with conn.cursor() as cur:
@@ -361,17 +406,18 @@ def main():
     agg_1m = build_window_agg(validated, "1 minute")
     agg_10m = build_window_agg(validated, "10 minutes")
 
+    checkpoints = Path("/opt/spark/work-dir/checkpoints") / kcfg["topic"]
     agg_1m.writeStream.outputMode("update").option(
-        "checkpointLocation", "/tmp/spark-chk-v4-1m"
+        "checkpointLocation", str(checkpoints / "1m")
     ).foreachBatch(lambda df, bid: write_window_to_mysql(df, bid, "1m")).start()
 
     agg_10m.writeStream.outputMode("update").option(
-        "checkpointLocation", "/tmp/spark-chk-v4-10m"
+        "checkpointLocation", str(checkpoints / "10m")
     ).foreachBatch(lambda df, bid: write_window_to_mysql(df, bid, "10m")).start()
 
-    alert_sink = CycleAlertBatchSink(rules)
+    alert_sink = CycleAlertBatchSink(rules, checkpoints / "alerts")
     validated.writeStream.outputMode("append").option(
-        "checkpointLocation", "/tmp/spark-chk-v4-alerts"
+        "checkpointLocation", str(checkpoints / "alerts")
     ).foreachBatch(alert_sink).start()
 
     spark.streams.awaitAnyTermination()

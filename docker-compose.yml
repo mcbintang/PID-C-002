@@ -68,10 +68,10 @@ services:
     ports:
       - "3306:3306"
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Salin .env.example menjadi .env terlebih dahulu}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change_me_mysql_root}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-pid2b_dw}
       MYSQL_USER: ${MYSQL_USER:-pid2b_user}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Salin .env.example menjadi .env terlebih dahulu}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change_me_mysql_user}
     volumes:
       - mysql_data:/var/lib/mysql
       - ./src/sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
@@ -119,8 +119,12 @@ services:
     depends_on:
       mqtt-kafka-bridge:
         condition: service_healthy
+      mongodb:
+        condition: service_healthy
     environment:
       PYTHONUNBUFFERED: "1"
+      MONGO_URI: mongodb://mongodb:27017
+      MONGO_DB: ${MONGO_DB:-pid2b_raw}
       SIM_SEED: ${SIM_SEED:-42}
       SIM_PROFILE: ${SIM_PROFILE:-demo}
       DIRTY_MISSING_PCT: ${DIRTY_MISSING_PCT:-2}
@@ -142,13 +146,14 @@ services:
         condition: service_healthy
     volumes:
       - ./src:/app/src:ro
+      - spark_checkpoints:/opt/spark/work-dir
       - spark_ivy:/tmp/.ivy2
     environment:
       KAFKA_BOOTSTRAP: kafka:9092
       KAFKA_TOPIC: pump.telemetry.raw
       MYSQL_HOST: mysql
       MYSQL_USER: ${MYSQL_USER:-pid2b_user}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Salin .env.example menjadi .env terlebih dahulu}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change_me_mysql_user}
       MYSQL_DB: ${MYSQL_DATABASE:-pid2b_dw}
       PYTHONPATH: /app
       CAVITATION_THRESHOLD_BAR: ${CAVITATION_THRESHOLD_BAR:-0.5}
@@ -173,7 +178,7 @@ services:
       MONGO_COLL: ${MONGO_COLL:-telemetry}
       MYSQL_HOST: mysql
       MYSQL_USER: ${MYSQL_USER:-pid2b_user}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Salin .env.example menjadi .env terlebih dahulu}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change_me_mysql_user}
       MYSQL_DB: ${MYSQL_DATABASE:-pid2b_dw}
       BACKFILL_SEED: ${BACKFILL_SEED:-42}
       BACKFILL_MISSING_PCT: ${BACKFILL_MISSING_PCT:-0.5}
@@ -203,7 +208,7 @@ services:
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
       AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
       AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:-admin}
-      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Salin .env.example menjadi .env terlebih dahulu}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-admin}
       AIRFLOW_ADMIN_EMAIL: ${AIRFLOW_ADMIN_EMAIL:-admin@example.com}
       PYTHONPATH: /opt/pid2b
       MONGO_URI: mongodb://mongodb:27017
@@ -211,7 +216,7 @@ services:
       MONGO_COLL: ${MONGO_COLL:-telemetry}
       MYSQL_HOST: mysql
       MYSQL_USER: ${MYSQL_USER:-pid2b_user}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Salin .env.example menjadi .env terlebih dahulu}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change_me_mysql_user}
       MYSQL_DB: ${MYSQL_DATABASE:-pid2b_dw}
       BACKFILL_SEED: ${BACKFILL_SEED:-42}
       BACKFILL_MISSING_PCT: ${BACKFILL_MISSING_PCT:-0.5}
@@ -226,8 +231,8 @@ services:
     command: >
       bash -c "airflow db migrate &&
       (airflow users create --username \"$$AIRFLOW_ADMIN_USER\" --password \"$$AIRFLOW_ADMIN_PASSWORD\" --firstname Admin --lastname PID2B --role Admin --email \"$$AIRFLOW_ADMIN_EMAIL\" || true) &&
-      airflow scheduler &
-      exec airflow webserver --port 8080"
+      { airflow scheduler &
+      exec airflow webserver --port 8080; }"
 
   dashboard:
     <<: *app
@@ -238,9 +243,12 @@ services:
       - "${FLASK_PORT:-5000}:5000"
     environment:
       PYTHONUNBUFFERED: "1"
+      MONGO_URI: mongodb://mongodb:27017
+      MONGO_DB: ${MONGO_DB:-pid2b_raw}
+      MONGO_COLL: ${MONGO_COLL:-telemetry}
       MYSQL_HOST: mysql
       MYSQL_USER: ${MYSQL_USER:-pid2b_user}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Salin .env.example menjadi .env terlebih dahulu}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change_me_mysql_user}
       MYSQL_DB: ${MYSQL_DATABASE:-pid2b_dw}
       FLASK_PORT: "5000"
     command: ["python", "-m", "src.dashboard"]
@@ -255,3 +263,4 @@ volumes:
   mongo_data:
   mysql_data:
   spark_ivy:
+  spark_checkpoints:

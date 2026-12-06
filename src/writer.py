@@ -94,6 +94,8 @@ def main():
     admin = AdminClient({"bootstrap.servers": KAFKA})
     with MongoClient(mcfg["uri"], serverSelectionTimeoutMS=3000) as client:
         collection = client[mcfg["db"]][mcfg["collection"]]
+        collection.create_index([("ingested_at", -1)], name="live_ingest_time",
+                                partialFilterExpression={"kafka_partition": {"$exists": True}})
         topic_id = wait_for_topic_id(admin)
         while True:
             topic_id = consume_topic(collection, admin, topic_id)
