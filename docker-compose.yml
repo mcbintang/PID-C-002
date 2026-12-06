@@ -4,6 +4,7 @@ x-app: &app
     dockerfile: src/Dockerfile
   image: pid2b-app:2
   restart: unless-stopped
+  mem_limit: 256m
   environment:
     PYTHONUNBUFFERED: "1"
     CAVITATION_THRESHOLD_BAR: ${CAVITATION_THRESHOLD_BAR:-0.5}
@@ -12,6 +13,7 @@ services:
   mqtt:
     image: eclipse-mosquitto:2.0.22
     restart: unless-stopped
+    mem_limit: 64m
     ports:
       - "1883:1883"
     command: mosquitto -c /mosquitto-no-auth.conf
@@ -24,6 +26,8 @@ services:
   kafka:
     image: apache/kafka:3.9.2
     restart: unless-stopped
+    # Heap JVM dibatasi agar seluruh stack muat di Docker 4 GB.
+    mem_limit: 640m
     ports:
       - "9092:9092"
     volumes:
@@ -42,6 +46,7 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_HEAP_OPTS: "-Xmx256m -Xms256m"
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1 || exit 1"]
@@ -52,6 +57,9 @@ services:
   mongodb:
     image: mongo:7.0.31
     restart: unless-stopped
+    # Default cache WiredTiger = 50% RAM host; dibatasi 256 MB.
+    command: ["--wiredTigerCacheSizeGB", "0.25"]
+    mem_limit: 512m
     ports:
       - "27017:27017"
     volumes:
@@ -65,6 +73,8 @@ services:
   mysql:
     image: mysql:8.0
     restart: unless-stopped
+    command: ["--innodb-buffer-pool-size=64M", "--performance-schema=OFF"]
+    mem_limit: 512m
     ports:
       - "3306:3306"
     environment:
@@ -139,6 +149,7 @@ services:
       dockerfile: src/Dockerfile.spark
     image: pid2b-spark:2
     restart: unless-stopped
+    mem_limit: 1280m
     depends_on:
       kafka:
         condition: service_healthy
@@ -159,6 +170,8 @@ services:
       CAVITATION_THRESHOLD_BAR: ${CAVITATION_THRESHOLD_BAR:-0.5}
     command: >
       /opt/spark/bin/spark-submit
+      --driver-memory 768m
+      --conf spark.ui.enabled=false
       --conf spark.jars.ivy=/tmp/.ivy2
       --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3
       /app/src/spark_streaming.py
@@ -166,6 +179,7 @@ services:
   warehouse-init:
     <<: *app
     restart: "no"
+    mem_limit: 1g
     depends_on:
       mongodb:
         condition: service_healthy
@@ -194,6 +208,7 @@ services:
       dockerfile: src/Dockerfile.airflow
     image: pid2b-airflow:2
     restart: unless-stopped
+    mem_limit: 1536m
     depends_on:
       mongodb:
         condition: service_healthy
@@ -207,6 +222,7 @@ services:
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
       AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
+      AIRFLOW__WEBSERVER__WORKERS: "1"
       AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:-admin}
       AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-admin}
       AIRFLOW_ADMIN_EMAIL: ${AIRFLOW_ADMIN_EMAIL:-admin@example.com}
@@ -236,6 +252,7 @@ services:
 
   dashboard:
     <<: *app
+    mem_limit: 384m
     depends_on:
       mysql:
         condition: service_healthy
