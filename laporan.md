@@ -7,7 +7,7 @@
 
 | No | NIM | Nama | Peran Utama | Komponen Pengerjaan |
 |:--:|:---:|------|-------------|---------------------|
-| 1 | 255150307111051 | YANUAR RISKY PRATAMA | Ingestion & Streaming | Simulator, MQTT, Kafka, Spark Structured Streaming |
+| 1 | 255150307111051 | YANUAR RISKY PRATAMA | Ingestion & Streaming | Simulator, MQTT, Kafka, Spark Structured Streaming, Optimasi Pengurangan Beban Pada Repository, Diagnosis Bugs|
 | 2 | 245150307111023 | LAZAWARDI HADYAN INDRA MUDIANTO | Orchestration & Data Quality | Airflow DAG, ETL Pandas, Data Quality |
 | 3 | 245150301111025 | MUHAMMAD CAHYO BINTANG | Storage & Warehouse | MongoDB, MySQL Master Data, Star Schema |
 | 4 | 245150300111039 | ADITYA RAHMAT ILLAHI | Dashboard & Integration | Dashboard Flask, Docker Compose, Verifikasi E2E |
